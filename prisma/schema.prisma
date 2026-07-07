@@ -1,0 +1,806 @@
+// ============================================================================
+// Prisma Schema - V4.3 (Final / Production-Ready)
+// منصة الحرفيين (Craftsmen Marketplace Platform)
+// ============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  CUSTOMER
+  CRAFTSMAN
+  ADMIN
+}
+
+enum VerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum PriceType {
+  FIXED
+  HOURLY
+  NEGOTIABLE
+}
+
+enum BookingStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH_ON_SERVICE
+  CREDIT_CARD
+  WALLET
+  BANK_TRANSFER
+  CMI
+  STRIPE
+  PAYPAL
+}
+
+enum NotificationType {
+  BOOKING_REQUEST
+  BOOKING_ACCEPTED
+  BOOKING_REJECTED
+  BOOKING_COMPLETED
+  NEW_MESSAGE
+  NEW_REVIEW
+  PAYMENT_RECEIVED
+  SYSTEM
+  PROMOTION
+}
+
+enum ReportTargetType {
+  USER
+  SERVICE
+  REVIEW
+  MESSAGE
+}
+
+enum ReportStatus {
+  PENDING
+  UNDER_REVIEW
+  RESOLVED
+  DISMISSED
+}
+
+enum DayOfWeek {
+  SUNDAY
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  FILE
+  SYSTEM
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum BannerPosition {
+  HOME_HERO
+  HOME_MIDDLE
+  SIDEBAR
+}
+
+enum AuditSeverity {
+  INFO
+  WARNING
+  ERROR
+}
+
+// ============================================================================
+// USER & PROFILE
+// ============================================================================
+
+model User {
+  id        String   @id @default(cuid())
+  firstName String
+  lastName  String
+  username  String   @unique
+  email     String   @unique
+  phone     String?  @unique
+  password  String
+  avatar    String?
+  role      UserRole @default(CUSTOMER)
+  isActive  Boolean  @default(true)
+  fcmToken  String?
+
+  emailVerifiedAt DateTime?
+  phoneVerifiedAt DateTime?
+
+  googleId   String? @unique
+  appleId    String? @unique
+  facebookId String? @unique
+
+  lastSeen DateTime?
+  isOnline Boolean   @default(false)
+
+  cityId String?
+  city   City?   @relation(fields: [cityId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  // Relations
+  craftsmanProfile        CraftsmanProfile?
+  bookingsAsCustomer      Booking[]         @relation("CustomerBookings")
+  reviews                 Review[]          @relation("ReviewAuthor")
+  favorites               Favorite[]
+  sentMessages            Message[]         @relation("MessageSender")
+  conversationsAsCustomer Conversation[]    @relation("ConversationCustomer")
+  notifications           Notification[]
+  payments                Payment[]         @relation("PayerPayments")
+  reportsSubmitted        Report[]          @relation("ReportSubmitter")
+  reportsReceived         Report[]          @relation("ReportedUser")
+  auditLogs               AuditLog[]        @relation("AdminAuditLogs")
+  sessions                Session[]
+  couponUsages            CouponUsage[]
+
+  @@index([role])
+  @@index([cityId])
+  @@map("users")
+}
+
+model Session {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshToken String    @unique
+  userAgent    String?
+  ipAddress    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model CraftsmanProfile {
+  id                 String             @id @default(cuid())
+  userId             String             @unique
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bio                String?
+  yearsOfExperience  Int                @default(0)
+  verificationStatus VerificationStatus @default(UNVERIFIED)
+  idCardImage        String?
+  hourlyRate         Decimal?           @db.Decimal(10, 2)
+
+  averageRating  Float   @default(0)
+  totalReviews   Int     @default(0)
+  totalBookings  Int     @default(0)
+  completedJobs  Int     @default(0)
+  responseTime   Int?
+  profileViews   Int     @default(0)
+  isAvailableNow Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  services            Service[]
+  portfolios          Portfolio[]
+  availabilities      Availability[]
+  bookingsAsCraftsman Booking[]      @relation("CraftsmanBookings")
+  reviews             Review[]       @relation("CraftsmanReviews")
+  conversations       Conversation[] @relation("ConversationCraftsman")
+
+  @@index([verificationStatus])
+  @@map("craftsman_profiles")
+}
+
+// ============================================================================
+// CATEGORY & LOCATION
+// ============================================================================
+
+// ملاحظة: أبقيت name/slug فريدين عالميًا لأن التصنيفات في الغالب قائمة
+// موحّدة تُدار مركزيًا من طرف الأدمن (وليست بيانات يُنشئها كل دولة بشكل مستقل).
+// إذا قررت مستقبلاً أن كل دولة تدير تصنيفاتها الخاصة، حوّلها إلى قيد مركب
+// مثل City أدناه: @@unique([name, countryId])
+model Category {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  slug        String  @unique
+  description String?
+  image       String?
+  icon        String?
+  sortOrder   Int     @default(0)
+  isActive    Boolean @default(true)
+
+  parentId String?
+  parent   Category?  @relation("CategoryChildren", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryChildren")
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  // Relations
+  services Service[]
+
+  @@index([isActive])
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Country {
+  id           String  @id @default(cuid())
+  name         String  @unique
+  code         String  @unique
+  currencyCode String
+  phoneCode    String
+  isActive     Boolean @default(true)
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  cities City[]
+
+  @@map("countries")
+}
+
+// تحويل من @unique منفرد إلى قيد مركب (name, countryId) / (slug, countryId):
+// هذا يسمح مستقبلاً بوجود مدينتين بنفس الاسم في دولتين مختلفتين
+// (مثال: "Casablanca" في المغرب و"Casablanca" الحي في بلد آخر لو وُجد).
+model City {
+  id        String  @id @default(cuid())
+  name      String
+  slug      String
+  region    String?
+  countryId String
+  country   Country @relation(fields: [countryId], references: [id])
+  latitude  Float?
+  longitude Float?
+  isActive  Boolean @default(true)
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  users    User[]
+  bookings Booking[]
+  services Service[]
+
+  @@unique([name, countryId])
+  @@unique([slug, countryId])
+  @@index([countryId])
+  @@map("cities")
+}
+
+// ============================================================================
+// SERVICES
+// ============================================================================
+
+model Service {
+  id                String           @id @default(cuid())
+  craftsmanId       String
+  craftsman         CraftsmanProfile @relation(fields: [craftsmanId], references: [id], onDelete: Cascade)
+  categoryId        String
+  category          Category         @relation(fields: [categoryId], references: [id])
+  cityId            String?
+  city              City?            @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  slug              String           @unique
+  title             String
+  description       String
+  price             Decimal          @db.Decimal(10, 2)
+  priceType         PriceType        @default(FIXED)
+  estimatedDuration Int?
+  orderIndex        Int              @default(0)
+  viewCount         Int              @default(0)
+  isFeatured        Boolean          @default(false)
+  isActive          Boolean          @default(true)
+  publishedAt       DateTime?
+  deletedAt         DateTime?
+
+  averageRating Float @default(0)
+  reviewsCount  Int   @default(0)
+
+  // يُملأ عبر migration/trigger SQL يدوي (Prisma لا ينشئه تلقائيًا)
+  searchVector Unsupported("tsvector")?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  images    ServiceImage[]
+  bookings  Booking[]
+  favorites Favorite[]
+
+  @@index([craftsmanId])
+  @@index([categoryId])
+  @@index([cityId])
+  @@index([isActive])
+  @@index([isFeatured])
+  @@index([publishedAt])
+  @@index([title])
+  @@index([slug])
+  @@index([orderIndex])
+  @@index([searchVector], type: Gin)
+  @@index([cityId, categoryId, isActive])
+  @@map("services")
+}
+
+// ⚠️ ضمان "صورة رئيسية واحدة فقط" لكل خدمة: Prisma لا يفرض هذا مباشرة.
+// الخياران العمليان:
+//   1) منطق Backend: عند تعيين isPrimary=true، حدّث كل صور نفس الخدمة إلى false ضمن Transaction واحدة.
+//   2) Partial Unique Index في PostgreSQL عبر migration SQL يدوي:
+//      CREATE UNIQUE INDEX service_image_one_primary
+//      ON service_images (service_id) WHERE is_primary = true;
+model ServiceImage {
+  id        String    @id @default(cuid())
+  serviceId String
+  service   Service   @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  url       String
+  alt       String?
+  isPrimary Boolean   @default(false)
+  order     Int       @default(0)
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([serviceId])
+  @@index([serviceId, isPrimary])
+  @@map("service_images")
+}
+
+model Portfolio {
+  id          String           @id @default(cuid())
+  craftsmanId String
+  craftsman   CraftsmanProfile @relation(fields: [craftsmanId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  projectDate DateTime?
+  location    String?
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  images PortfolioImage[]
+
+  @@index([craftsmanId])
+  @@map("portfolios")
+}
+
+// نفس ملاحظة "الصورة الرئيسية الواحدة" تنطبق هنا أيضًا (انظر ServiceImage أعلاه).
+model PortfolioImage {
+  id          String    @id @default(cuid())
+  portfolioId String
+  portfolio   Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+  url         String
+  isPrimary   Boolean   @default(false)
+  order       Int       @default(0)
+  deletedAt   DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([portfolioId])
+  @@index([portfolioId, isPrimary])
+  @@map("portfolio_images")
+}
+
+model Availability {
+  id          String           @id @default(cuid())
+  craftsmanId String
+  craftsman   CraftsmanProfile @relation(fields: [craftsmanId], references: [id], onDelete: Cascade)
+  dayOfWeek   DayOfWeek
+  startMinute Int
+  endMinute   Int
+  isActive    Boolean          @default(true)
+
+  // ⚠️ يُنصح بإضافة CHECK Constraints عبر migration SQL يدوي (انظر الملاحظة أسفل الملف):
+  //   CHECK (start_minute >= 0 AND start_minute < 1440)
+  //   CHECK (end_minute > start_minute AND end_minute <= 1440)
+  @@index([craftsmanId])
+  @@index([dayOfWeek])
+  @@map("availabilities")
+}
+
+// ============================================================================
+// BOOKING, REVIEW & PAYMENT
+// ============================================================================
+
+model Booking {
+  id            String           @id @default(cuid())
+  customerId    String
+  customer      User             @relation("CustomerBookings", fields: [customerId], references: [id])
+  craftsmanId   String
+  craftsman     CraftsmanProfile @relation("CraftsmanBookings", fields: [craftsmanId], references: [id])
+  serviceId     String
+  service       Service          @relation(fields: [serviceId], references: [id])
+  cityId        String?
+  city          City?            @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  address       String?
+  scheduledDate DateTime
+  status        BookingStatus    @default(PENDING)
+  notes         String?
+  totalPrice    Decimal          @db.Decimal(10, 2)
+
+  couponId       String?
+  coupon         Coupon?  @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  discountAmount Decimal? @db.Decimal(10, 2)
+
+  completedByCraftsman Boolean @default(false)
+  completedByCustomer  Boolean @default(false)
+
+  confirmedAt DateTime?
+  startedAt   DateTime?
+  completedAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  review      Review?
+  payment     Payment?
+  couponUsage CouponUsage?
+
+  @@index([customerId])
+  @@index([craftsmanId])
+  @@index([serviceId])
+  @@index([status])
+  @@index([scheduledDate])
+  @@index([couponId])
+  @@index([craftsmanId, status])
+  @@index([customerId, status])
+  @@map("bookings")
+}
+
+model Review {
+  id          String           @id @default(cuid())
+  bookingId   String           @unique
+  booking     Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  authorId    String
+  author      User             @relation("ReviewAuthor", fields: [authorId], references: [id])
+  craftsmanId String
+  craftsman   CraftsmanProfile @relation("CraftsmanReviews", fields: [craftsmanId], references: [id], onDelete: Cascade)
+  rating      Int // ⚠️ التحقق من 1-5 في الـ Backend + CHECK Constraint في الـ DB (انظر أسفل الملف)
+  comment     String?
+  reply       String?
+  isHidden    Boolean          @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  images ReviewImage[]
+
+  @@index([authorId])
+  @@index([craftsmanId])
+  @@index([rating])
+  @@index([isHidden])
+  @@map("reviews")
+}
+
+model ReviewImage {
+  id        String    @id @default(cuid())
+  reviewId  String
+  review    Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  url       String
+  order     Int       @default(0)
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([reviewId])
+  @@map("review_images")
+}
+
+model Payment {
+  id             String        @id @default(cuid())
+  bookingId      String        @unique
+  booking        Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  payerId        String
+  payer          User          @relation("PayerPayments", fields: [payerId], references: [id])
+  amount         Decimal       @db.Decimal(10, 2)
+  currency       String        @default("MAD")
+  method         PaymentMethod
+  provider       String?
+  status         PaymentStatus @default(PENDING)
+  transactionRef String?       @unique
+  failureReason  String?
+  paidAt         DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([payerId])
+  @@index([status])
+  @@map("payments")
+}
+
+// ============================================================================
+// FAVORITES
+// ============================================================================
+
+model Favorite {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceId String
+  service   Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, serviceId])
+  @@index([userId])
+  @@index([serviceId])
+  @@map("favorites")
+}
+
+// ============================================================================
+// CHAT: CONVERSATION & MESSAGE
+// ============================================================================
+
+model Conversation {
+  id          String           @id @default(cuid())
+  customerId  String
+  customer    User             @relation("ConversationCustomer", fields: [customerId], references: [id])
+  craftsmanId String
+  craftsman   CraftsmanProfile @relation("ConversationCraftsman", fields: [craftsmanId], references: [id])
+
+  lastMessageId String?
+  lastMessage   Message?  @relation("ConversationLastMessage", fields: [lastMessageId], references: [id], onDelete: SetNull)
+  lastMessageAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  messages Message[] @relation("ConversationMessages")
+
+  @@unique([customerId, craftsmanId])
+  @@index([customerId])
+  @@index([craftsmanId])
+  @@index([lastMessageId])
+  @@map("conversations")
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation("ConversationMessages", fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation("MessageSender", fields: [senderId], references: [id])
+  type           MessageType  @default(TEXT)
+  content        String?
+  isRead         Boolean      @default(false)
+  editedAt       DateTime?
+  deletedAt      DateTime?
+
+  replyToId String?
+  replyTo   Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Message[] @relation("MessageReplies")
+
+  isLastMessageOf Conversation[] @relation("ConversationLastMessage")
+
+  createdAt DateTime @default(now())
+
+  // Relations
+  attachments MessageAttachment[]
+
+  @@index([conversationId])
+  @@index([senderId])
+  @@index([type])
+  @@index([replyToId])
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+model MessageAttachment {
+  id        String  @id @default(cuid())
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  url       String
+  fileType  String?
+  fileName  String?
+  fileSize  Int?
+  order     Int     @default(0)
+
+  createdAt DateTime @default(now())
+
+  @@index([messageId])
+  @@map("message_attachments")
+}
+
+// ============================================================================
+// NOTIFICATION
+// ============================================================================
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  body      String
+  link      String?
+  data      Json?
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  sentAt    DateTime?
+  expiresAt DateTime?
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([type])
+  @@index([isRead])
+  // فهرس مركب لجلب "أحدث إشعارات المستخدم غير المقروءة" بترتيب زمني — استعمال شائع جدًا
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+// ============================================================================
+// REPORTS
+// ============================================================================
+
+model Report {
+  id             String           @id @default(cuid())
+  reporterId     String
+  reporter       User             @relation("ReportSubmitter", fields: [reporterId], references: [id])
+  reportedUserId String?
+  reportedUser   User?            @relation("ReportedUser", fields: [reportedUserId], references: [id])
+  targetType     ReportTargetType
+  targetId       String
+  reason         String
+  description    String?
+  status         ReportStatus     @default(PENDING)
+  resolvedAt     DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([reporterId])
+  @@index([reportedUserId])
+  @@index([status])
+  @@index([targetType, targetId])
+  @@map("reports")
+}
+
+// ============================================================================
+// PLATFORM MANAGEMENT: SETTING, BANNER, COUPON, AUDIT LOG
+// ============================================================================
+
+model Setting {
+  id              String  @id @default(cuid())
+  siteName        String  @default("Maaqoul")
+  siteDescription String?
+  logo            String?
+  favicon         String?
+  contactEmail    String?
+  contactPhone    String?
+  address         String?
+  currency        String  @default("MAD")
+  defaultLanguage String  @default("ar")
+  timezone        String  @default("Africa/Casablanca")
+  commissionPct   Decimal @default(0) @db.Decimal(5, 2)
+  facebookUrl     String?
+  instagramUrl    String?
+  maintenanceMode Boolean @default(false)
+
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
+
+model Banner {
+  id        String         @id @default(cuid())
+  title     String
+  image     String
+  link      String?
+  position  BannerPosition @default(HOME_HERO)
+  sortOrder Int            @default(0)
+  isActive  Boolean        @default(true)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive])
+  @@index([position])
+  @@map("banners")
+}
+
+model Coupon {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  description    String?
+  discountType   DiscountType
+  discountValue  Decimal      @db.Decimal(10, 2)
+  maxDiscount    Decimal?     @db.Decimal(10, 2)
+  minOrderAmount Decimal?     @db.Decimal(10, 2)
+  usageLimit     Int?
+  perUserLimit   Int?
+  usedCount      Int          @default(0)
+  isActive       Boolean      @default(true)
+  startsAt       DateTime?
+  expiresAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  bookings Booking[]
+  usages   CouponUsage[]
+
+  @@index([isActive])
+  @@index([startsAt])
+  @@index([expiresAt])
+  @@map("coupons")
+}
+
+model CouponUsage {
+  id        String  @id @default(cuid())
+  couponId  String
+  coupon    Coupon  @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookingId String  @unique
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  usedAt DateTime @default(now())
+
+  @@index([couponId])
+  @@index([userId])
+  @@index([couponId, userId])
+  @@map("coupon_usages")
+}
+
+model AuditLog {
+  id         String        @id @default(cuid())
+  adminId    String
+  admin      User          @relation("AdminAuditLogs", fields: [adminId], references: [id])
+  action     String
+  entityType String
+  entityId   String?
+  oldData    Json?
+  newData    Json?
+  ipAddress  String?
+  userAgent  String?
+  severity   AuditSeverity @default(INFO)
+
+  createdAt DateTime @default(now())
+
+  @@index([adminId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@index([severity])
+  @@map("audit_logs")
+}
